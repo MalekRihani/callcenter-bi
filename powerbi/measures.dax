@@ -1,0 +1,12 @@
+// DAX measures for the call-centre star schema (tables imported from powerbi/*.csv)
+Total Calls        = COUNTROWS ( fact_call )
+Answered Calls     = SUM ( fact_call[answered] )
+Abandoned Calls    = [Total Calls] - [Answered Calls]
+Abandon Rate %     = DIVIDE ( [Abandoned Calls], [Total Calls] )
+Resolution Rate %  = DIVIDE ( SUM ( fact_call[resolved] ), [Answered Calls] )
+Avg Speed of Answer (s) = AVERAGE ( fact_call[speed_of_answer_s] )
+Avg Talk Time (s)  = AVERAGE ( fact_call[talk_time_s] )
+Avg CSAT           = AVERAGE ( fact_call[satisfaction] )
+SLA 60s %          = DIVIDE ( CALCULATE ( [Answered Calls], fact_call[speed_of_answer_s] <= 60 ), [Answered Calls] )
+Abandon Rate % vs Avg =
+    [Abandon Rate %] - CALCULATE ( [Abandon Rate %], ALL ( dim_agent ) )
