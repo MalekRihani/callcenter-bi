@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call Centre Performance Dashboard · Malek Rihani</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root{--bg:#0f172a;--card:#111c33;--line:#22304d;--ink:#e2e8f0;--mute:#94a3b8;--a:#38bdf8;--b:#f97316;--ok:#22c55e}
+  *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{padding:20px 24px 8px}h1{margin:0;font-size:22px}header p{margin:4px 0 0;color:var(--mute);font-size:13px}
+  .filters{display:flex;gap:10px;flex-wrap:wrap;padding:10px 24px}
+  select{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding:8px 24px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .kpi b{display:block;font-size:24px;margin-top:4px}.kpi span{color:var(--mute);font-size:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px;padding:12px 24px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .panel h3{margin:0 0 8px;font-size:14px;color:var(--mute);font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 8px;text-align:right;border-bottom:1px solid var(--line)}
+  th:first-child,td:first-child{text-align:left}th{color:var(--mute);font-weight:600}
+  .good{color:var(--ok)}.bad{color:var(--b)}
+  footer{color:var(--mute);font-size:12px;padding:8px 24px 24px}
+  #loading{padding:40px 24px;color:var(--mute)}
+  a{color:var(--a)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Call Centre Performance Dashboard</h1>
+  <p>5,000 inbound calls · Jan–Mar 2021 · built by <a href="https://malekrihani.vercel.app">Malek Rihani</a> · data loaded live from the source Excel file</p>
+</header>
+<div class="filters">
+  <select id="fMonth"><option value="">All months</option></select>
+  <select id="fAgent"><option value="">All agents</option></select>
+  <select id="fTopic"><option value="">All topics</option></select>
+</div>
+<div id="loading">Loading data…</div>
+<div class="kpis" id="kpis"></div>
+<div class="grid">
+  <div class="panel"><h3>Calls per day (answered vs abandoned)</h3><canvas id="cDay" height="150"></canvas></div>
+  <div class="panel"><h3>Abandon rate by hour of day</h3><canvas id="cHour" height="150"></canvas></div>
+  <div class="panel"><h3>Agent performance</h3><table id="tAgent"></table></div>
+  <div class="panel"><h3>Resolution rate by topic</h3><canvas id="cTopic" height="150"></canvas></div>
+</div>
+<footer>KPIs: abandon rate = abandoned / total calls · resolution rate = resolved / answered · SLA = answered within 60 s · CSAT = average satisfaction (1–5).
+Source: PwC Switzerland "Call Centre Trends" practice dataset. Code, SQL warehouse and Power BI model: <a href="https://github.com/MalekRihani/callcenter-bi">github.com/MalekRihani/callcenter-bi</a></footer>
+<script>
+const SRC = "https://raw.githubusercontent.com/globalsmile/Call-Center-Analysis/main/01%20Call-Center-Dataset.xlsx";
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+let rows = [], charts = {};
+const pct = x => (100 * x).toFixed(1) + "%";
+const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN;
+
+function toDate(v) {                       // text "2021-01-01" or Excel serial
+  if (typeof v === "number") return new Date(Math.round((v - 25569) * 864e5));
+  return new Date(String(v).slice(0, 10) + "T00:00:00Z");
+}
+function toSeconds(v) {                    // Excel time fraction or "hh:mm:ss"
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v === "number") return Math.round(v * 86400);
+  const [h, m, s] = String(v).split(":").map(Number); return h * 3600 + m * 60 + s;
+}
+
+async function load() {
+  const buf = await (await fetch(SRC)).arrayBuffer();
+  const wb = XLSX.read(buf);
+  const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: null });
+  rows = raw.map(r => {
+    const d = toDate(r["Date"]), t = toSeconds(r["Time"]);
+    const ans = r["Answered (Y/N)"] === "Y";
+    return { day: d.toISOString().slice(0, 10), month: d.getUTCMonth(), hour: Math.floor(t / 3600),
+             agent: r["Agent"], topic: r["Topic"], answered: ans, resolved: r["Resolved"] === "Y",
+             asa: ans ? Number(r["Speed of answer in seconds"]) : null, talk: ans ? toSeconds(r["AvgTalkDuration"]) : null,
+             csat: ans ? Number(r["Satisfaction rating"]) : null };
+  });
+  const uniq = k => [...new Set(rows.map(r => r[k]))].sort((a, b) => a > b ? 1 : -1);
+  for (const m of uniq("month")) fMonth.add(new Option(MONTHS[m], m));
+  for (const a of uniq("agent")) fAgent.add(new Option(a, a));
+  for (const t of uniq("topic")) fTopic.add(new Option(t, t));
+  [fMonth, fAgent, fTopic].forEach(s => s.onchange = render);
+  document.getElementById("loading").remove();
+  render();
+}
+
+function kpis(rs) {
+  const ans = rs.filter(r => r.answered);
+  return { total: rs.length, abandoned: rs.length - ans.length, abandonRate: (rs.length - ans.length) / rs.length,
+           resolution: ans.filter(r => r.resolved).length / ans.length, asa: avg(ans.map(r => r.asa)),
+           talk: avg(ans.map(r => r.talk)), csat: avg(ans.map(r => r.csat)),
+           sla: ans.filter(r => r.asa <= 60).length / ans.length };
+}
+
+function chart(id, cfg) {
+  if (charts[id]) charts[id].destroy();
+  cfg.options = Object.assign({ responsive: true, plugins: { legend: { labels: { color: "#94a3b8" } } },
+    scales: { x: { ticks: { color: "#94a3b8" }, grid: { color: "#22304d" } }, y: { ticks: { color: "#94a3b8" }, grid: { color: "#22304d" } } } }, cfg.options || {});
+  charts[id] = new Chart(document.getElementById(id), cfg);
+}
+
+function render() {
+  const rs = rows.filter(r => (fMonth.value === "" || r.month == fMonth.value) &&
+    (fAgent.value === "" || r.agent === fAgent.value) && (fTopic.value === "" || r.topic === fTopic.value));
+  const k = kpis(rs);
+  const cards = [["Total calls", k.total.toLocaleString()], ["Abandoned", `${k.abandoned} (${pct(k.abandonRate)})`],
+    ["Resolution rate", pct(k.resolution)], ["Avg speed of answer", k.asa.toFixed(1) + " s"],
+    ["Avg talk time", Math.floor(k.talk / 60) + "m " + Math.round(k.talk % 60) + "s"], ["Avg CSAT (1–5)", k.csat.toFixed(2)],
+    ["SLA ≤ 60 s", pct(k.sla)]];
+  kpisEl.innerHTML = cards.map(([l, v]) => `<div class="kpi"><span>${l}</span><b>${v}</b></div>`).join("");
+
+  const days = [...new Set(rs.map(r => r.day))].sort();
+  const byDay = d => rs.filter(r => r.day === d);
+  chart("cDay", { type: "line", data: { labels: days, datasets: [
+    { label: "Answered", data: days.map(d => byDay(d).filter(r => r.answered).length), borderColor: "#38bdf8", pointRadius: 0, borderWidth: 2 },
+    { label: "Abandoned", data: days.map(d => byDay(d).filter(r => !r.answered).length), borderColor: "#f97316", pointRadius: 0, borderWidth: 2 }] },
+    options: { scales: { x: { ticks: { color: "#94a3b8", maxTicksLimit: 8 }, grid: { color: "#22304d" } }, y: { ticks: { color: "#94a3b8" }, grid: { color: "#22304d" } } } } });
+
+  const hours = [...new Set(rs.map(r => r.hour))].sort((a, b) => a - b).filter(h => rs.filter(r => r.hour === h).length >= 20);
+  chart("cHour", { type: "bar", data: { labels: hours.map(h => `${h}h`), datasets: [{ label: "Abandon rate %",
+    data: hours.map(h => { const x = rs.filter(r => r.hour === h); return +(100 * x.filter(r => !r.answered).length / x.length).toFixed(1); }),
+    backgroundColor: "#f97316", borderRadius: 4 }] } });
+
+  const agents = [...new Set(rs.map(r => r.agent))].sort();
+  const all = kpis(rows);
+  tAgent.innerHTML = "<tr><th>Agent</th><th>Calls</th><th>Abandon</th><th>Resolved</th><th>ASA (s)</th><th>CSAT</th></tr>" +
+    agents.map(a => { const x = kpis(rs.filter(r => r.agent === a));
+      return `<tr><td>${a}</td><td>${x.total}</td><td class="${x.abandonRate > all.abandonRate ? "bad" : "good"}">${pct(x.abandonRate)}</td>` +
+             `<td>${pct(x.resolution)}</td><td>${x.asa.toFixed(1)}</td><td class="${x.csat >= all.csat ? "good" : "bad"}">${x.csat.toFixed(2)}</td></tr>`; }).join("");
+
+  const topics = [...new Set(rs.map(r => r.topic))].sort();
+  chart("cTopic", { type: "bar", data: { labels: topics.map(t => `${t} (${rs.filter(r => r.topic === t).length})`),
+    datasets: [{ label: "Resolution rate % (calls in brackets)", data: topics.map(t => +(100 * kpis(rs.filter(r => r.topic === t)).resolution).toFixed(1)),
+    backgroundColor: "#38bdf8", borderRadius: 4 }] },
+    options: { indexAxis: "y", scales: { x: { min: 80, max: 100, ticks: { color: "#94a3b8" }, grid: { color: "#22304d" } }, y: { ticks: { color: "#94a3b8" }, grid: { display: false } } } } });
+}
+const kpisEl = document.getElementById("kpis");
+load().catch(e => { document.getElementById("loading").textContent = "Could not load the data: " + e.message; });
+</script>
+</body>
+</html>
