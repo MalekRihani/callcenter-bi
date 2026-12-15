@@ -1,0 +1,5 @@
+data/
+warehouse/
+powerbi/*.csv
+__pycache__/
+.pytest_cache/
